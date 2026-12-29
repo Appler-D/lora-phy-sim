@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lora-phy-sim"
+version = "0.1.0"
+description = "LoRa physical layer baseband simulation in Python/NumPy: chirp modulation, AWGN, dechirp-FFT demodulation and symbol error rate."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Appler-D" }]
+dependencies = [
+  "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8,<9",
+  "ruff>=0.6,<1",
+]
+
+[project.scripts]
+lora-phy = "lora_phy.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lora_phy"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
