@@ -4,7 +4,7 @@ LoRa 物理层基带仿真：chirp 调制、AWGN 信道、dechirp + FFT 解调�
 
 > 这是毕业设计"LoRa 低功耗传感网络"的物理层部分，与网络层仿真 [lora-sensor-node](https://github.com/Appler-D/lora-sensor-node) 配套：那边回答"丢包、重传、功耗之间怎么取舍"，这边回答"一个符号在噪声里到底能不能解出来、门限在哪、每个 SF 差多少"。
 >
-> 现在的状态：chirp 合成、AWGN、解调、SER 扫描、整帧同步与解码（`lora-phy sync`）、编码链与编码增益测量（`lora-phy coding`）可运行，有单元测试和 CI；白化、帧头低速率块、频偏、多径、绘图、实测都还没做。
+> 现在的状态：chirp 合成、AWGN、解调、SER 扫描、整帧同步与解码（`lora-phy sync`）、编码链与编码增益测量（`lora-phy coding`）、文档绘图（`lora-phy plot`）可运行，有单元测试和 CI；白化、帧头低速率块、频偏、多径、实测都还没做。
 
 ## 它回答什么问题
 
@@ -30,6 +30,9 @@ py -3.12 -m venv .venv
 # SER 随 SNR 扫描：SF7 / 9 / 12，每个点 200 个符号
 .venv\Scripts\python -m lora_phy sweep --sf 7 9 12 --symbols 200 --out output/ser.csv --summary output/ser.json
 
+# 绘图（需要 matplotlib：pip install -e ".[plots]"），输出到 docs/assets
+.venv\Scripts\python -m lora_phy plot --ser output/ser.csv --coding output/coding.csv --chirp-sf 7
+
 # 测试
 .venv\Scripts\python -m pytest -q
 ```
@@ -52,7 +55,9 @@ AWGN 信道，seed 1，每个点 300 个随机符号的 SER：
 - SER 跨过 0.5 的门限：SF7 约 -15 dB，SF9 约 -19 dB，SF12 约 -27 dB；每升一个 SF 低 2.5–3 dB（处理增益 3 dB，竞争的噪声 bin 数翻倍吃掉约 0.5 dB）。
 - SX1276 手册的 SNR_min（SF7 -17.5 dB … SF12 -30 dB）比这里好 3–4 dB，差额来自 Gray 编码、交织和 Hamming 纠错，本仓库尚未实现。
 
-> 这是仿真结果，不是实测；复现命令见 `docs/phy.md`。
+> 这是仿真结果，不是实测；复现命令见 `docs/phy.md`。下图由同一组数据生成，没有观察到错误的点画在纵轴底部 10⁻³ 处。
+
+![SER versus SNR](docs/assets/ser_vs_snr.png)
 
 编码链（SF7，每块 7 个半字节，每点 100 块）的块错误率：
 
@@ -63,6 +68,12 @@ AWGN 信道，seed 1，每个点 300 个随机符号的 SER：
 | CR 4/8（Hamming 8/4） | 8 | 0.400 | 0.030 | 0.000 |
 
 以 BLER 0.01 为准，CR 4/7 的编码增益约 2 dB；CR 4/8 在 AWGN 下反而略差，因为它多出的校验位只检测不纠正双错。完整表格与解释见 `docs/phy.md` 第 6 节。
+
+![Block error rate versus SNR](docs/assets/bler_vs_snr.png)
+
+一个 SF7 符号的时频图（左）和解调后的谱（右）：chirp 从 −BW/2 扫到 +BW/2 并回绕，dechirp 之后全部能量落在一个 bin 上，这个 bin 就是符号值。
+
+![Chirp time-frequency view and dechirped spectrum](docs/assets/chirp_sf7.png)
 
 ## 怎么工作
 
@@ -91,9 +102,10 @@ AWGN 信道，seed 1，每个点 300 个随机符号的 SER：
 | `src/lora_phy/channel.py` | AWGN |
 | `src/lora_phy/coding.py` | Hamming 校验、对角交织、Gray 映射 |
 | `src/lora_phy/measure.py` | 符号错误率与编码链块错误率测量 |
+| `src/lora_phy/plot.py` | SER / BLER 曲线、chirp 时频图（可选依赖 matplotlib） |
 | `src/lora_phy/sync.py` | 前导码 bin 投票、对齐网格、帧起点检测 |
 | `src/lora_phy/frame.py` | 组帧（前导码 / 同步字 / SFD / 数据）与整帧解码 |
-| `src/lora_phy/cli.py` | `lora-phy demod` / `sync` / `coding` / `sweep` |
+| `src/lora_phy/cli.py` | `lora-phy demod` / `sync` / `coding` / `sweep` / `plot` |
 | `docs/phy.md` | 推导、约定、参考资料 |
 | `tests/` | 单元测试 |
 | `PROGRESS.md` | 进度与下一步 |

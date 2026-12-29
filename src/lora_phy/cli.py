@@ -61,6 +61,16 @@ def build_parser() -> argparse.ArgumentParser:
     coding.add_argument("--out", type=Path, default=Path("output/coding.csv"))
     coding.add_argument("--summary", type=Path, default=Path("output/coding.json"))
 
+    plot = sub.add_parser(
+        "plot", help="render figures from sweep / coding CSV files into docs/assets"
+    )
+    plot.add_argument("--ser", type=Path, help="CSV from `lora-phy sweep`")
+    plot.add_argument("--coding", type=Path, help="CSV from `lora-phy coding`")
+    plot.add_argument(
+        "--chirp-sf", type=int, default=None, help="also draw a chirp time-frequency figure"
+    )
+    plot.add_argument("--out-dir", type=Path, default=Path("docs/assets"))
+
     sweep = sub.add_parser("sweep", help="symbol error rate versus SNR")
     sweep.add_argument("--sf", nargs="+", type=int, default=[7, 9, 12])
     sweep.add_argument(
@@ -131,6 +141,29 @@ def _cmd_coding(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_plot(args: argparse.Namespace) -> int:
+    try:
+        from lora_phy import plot
+    except ImportError as error:  # pragma: no cover - depends on optional extra
+        print(f'plotting needs the optional extra: pip install -e ".[plots]" ({error})')
+        return 1
+    written: list[Path] = []
+    if args.ser is not None:
+        written.append(plot.plot_ser(args.ser, args.out_dir / "ser_vs_snr.png"))
+    if args.coding is not None:
+        written.append(plot.plot_bler(args.coding, args.out_dir / "bler_vs_snr.png"))
+    if args.chirp_sf is not None:
+        written.append(
+            plot.plot_chirp(args.chirp_sf, args.out_dir / f"chirp_sf{args.chirp_sf}.png")
+        )
+    if not written:
+        print("nothing to plot: pass --ser, --coding or --chirp-sf")
+        return 1
+    for path in written:
+        print(f"wrote {path}")
+    return 0
+
+
 def _cmd_sweep(args: argparse.Namespace) -> int:
     rows = sweep_ser(args.sf, args.snrs, symbols=args.symbols, seed=args.seed)
     write_csv(rows, args.out)
@@ -187,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_sync(args)
     if args.command == "coding":
         return _cmd_coding(args)
+    if args.command == "plot":
+        return _cmd_plot(args)
     if args.command == "sweep":
         return _cmd_sweep(args)
     raise ValueError(f"unknown command: {args.command}")

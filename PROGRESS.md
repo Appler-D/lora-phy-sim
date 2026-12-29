@@ -10,11 +10,11 @@
 - [x] SER 随 SNR 扫描（`lora-phy sweep`），结果写入 CSV/JSON
 - [x] 帧同步：前导码 bin 投票 → 对齐网格 → 帧起点；整帧解码 `lora-phy sync`（#1）
 - [x] 编码链：Hamming 校验（CR 1–4）、对角交织、Gray 映射；编码增益测量 `lora-phy coding`（#2）
-- [x] 64 个测试；ruff 通过；CI
+- [x] 绘图 `lora-phy plot`：SER / BLER 曲线、chirp 时频图，输出 docs/assets（#3）
+- [x] 70 个测试；ruff 通过；CI
 - [x] 推导与约定文档 `docs/phy.md`
 - [ ] 数据白化；帧头低速率编码块接入组帧
 - [ ] 载波频偏、采样钟偏差、多径
-- [ ] 绘图（SER 曲线、时频图）
 - [ ] 用实测信号（SDR 采集）验证
 
 ## 参考结果（AWGN，seed 1，每点 300 符号）
@@ -29,9 +29,8 @@
 
 ## 下一步
 
-1. 绘图脚本，把 SER 曲线和时频图存进 docs（#3）。
-2. 频偏 / 采样钟偏差 / 多径（#4）。
-3. 对照 lora-sensor-node 的"余量 → 成功率"映射，决定那边是否改用本仓库的 SER 曲线。
+1. 频偏 / 采样钟偏差 / 多径（#4）。
+2. 对照 lora-sensor-node 的"余量 → 成功率"映射，决定那边是否改用本仓库的 SER 曲线。
 
 ## 命令
 
@@ -40,5 +39,6 @@
 .venv\Scripts\python -m lora_phy demod --sf 7 --snr -10
 .venv\Scripts\python -m lora_phy sync --sf 7 --snr -10
 .venv\Scripts\python -m lora_phy coding --sf 7 --cr 0 1 2 3 4 --snrs -12 -10 -8 --blocks 100
+.venv\Scripts\python -m lora_phy plot --ser output/ser.csv --coding output/coding.csv --chirp-sf 7
 .venv\Scripts\python -m lora_phy sweep --sf 7 9 12 --snrs -28 -26 -24 -22 -20 -18 -16 -14 -12 -10 -8 --symbols 300 --out output/ser.csv --summary output/ser.json
 ```
