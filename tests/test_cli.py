@@ -55,3 +55,32 @@ def test_sync_json_roundtrip(capsys) -> None:
 def test_sync_reports_failure_at_very_low_snr(capsys) -> None:
     assert main(["sync", "--sf", "7", "--snr", "-30", "--pad", "0"]) == 1
     assert "sync failed" in capsys.readouterr().out
+
+
+def test_coding_sweep_writes_csv(tmp_path: Path, capsys) -> None:
+    out = tmp_path / "coding.csv"
+    summary = tmp_path / "coding.json"
+    code = main(
+        [
+            "coding",
+            "--sf",
+            "7",
+            "--cr",
+            "0",
+            "3",
+            "--snrs",
+            "-10",
+            "--blocks",
+            "10",
+            "--out",
+            str(out),
+            "--summary",
+            str(summary),
+        ]
+    )
+    assert code == 0
+    assert out.read_text(encoding="utf-8").startswith("sf,cr,snr_db,blocks")
+    rows = json.loads(summary.read_text(encoding="utf-8"))
+    assert [row["cr"] for row in rows] == [0, 3]
+    assert rows[1]["corrected"] >= rows[0]["corrected"]
+    assert "CR4/7" in capsys.readouterr().out

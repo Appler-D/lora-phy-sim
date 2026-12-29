@@ -12,10 +12,24 @@ import numpy as np
 from lora_phy.channel import awgn
 from lora_phy.chirp import PhyParams, demodulate, symbol
 from lora_phy.frame import build_frame, demodulate_stream
-from lora_phy.measure import sweep_ser
+from lora_phy.measure import coding_sweep, sweep_ser
 from lora_phy.sync import SyncError
 
 SER_FIELDS = ["sf", "snr_db", "symbols", "errors", "ser"]
+CODING_FIELDS = [
+    "sf",
+    "cr",
+    "snr_db",
+    "blocks",
+    "symbols_per_block",
+    "data_bits",
+    "block_errors",
+    "bit_errors",
+    "corrected",
+    "failed",
+    "block_error_rate",
+    "ber",
+]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,6 +49,17 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--pad", type=int, default=-1, help="leading silence in samples; -1 = random")
     sync.add_argument("--seed", type=int, default=1)
     sync.add_argument("--json", action="store_true")
+
+    coding = sub.add_parser(
+        "coding", help="block and bit error rate of the coding chain versus SNR"
+    )
+    coding.add_argument("--sf", type=int, default=7)
+    coding.add_argument("--cr", nargs="+", type=int, default=[0, 1, 2, 3, 4], help="0 = uncoded")
+    coding.add_argument("--snrs", nargs="+", type=float, default=[-14.0, -12.0, -10.0, -8.0])
+    coding.add_argument("--blocks", type=int, default=100)
+    coding.add_argument("--seed", type=int, default=1)
+    coding.add_argument("--out", type=Path, default=Path("output/coding.csv"))
+    coding.add_argument("--summary", type=Path, default=Path("output/coding.json"))
 
     sweep = sub.add_parser("sweep", help="symbol error rate versus SNR")
     sweep.add_argument("--sf", nargs="+", type=int, default=[7, 9, 12])
@@ -81,6 +106,28 @@ def _cmd_demod(args: argparse.Namespace) -> int:
             f"(symbol {params.symbol_s * 1000.0:.2f} ms, "
             f"dechirp gain {params.processing_gain_db:.1f} dB)"
         )
+    return 0
+
+
+def _cmd_coding(args: argparse.Namespace) -> int:
+    rows = coding_sweep(args.sf, args.cr, args.snrs, blocks=args.blocks, seed=args.seed)
+    output_csv = Path(args.out)
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    with output_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CODING_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    output = Path(args.summary)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    for row in rows:
+        label = "uncoded" if row["cr"] == 0 else f"CR4/{4 + row['cr']}"
+        print(
+            f"SF{row['sf']} {label:>7}  SNR {row['snr_db']:+6.1f} dB  "
+            f"BLER {row['block_error_rate']:.3f}  BER {row['ber']:.5f}  "
+            f"(corrected {row['corrected']}, failed {row['failed']})"
+        )
+    print(f"saved {args.out} and {args.summary}")
     return 0
 
 
@@ -138,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_demod(args)
     if args.command == "sync":
         return _cmd_sync(args)
+    if args.command == "coding":
+        return _cmd_coding(args)
     if args.command == "sweep":
         return _cmd_sweep(args)
     raise ValueError(f"unknown command: {args.command}")
