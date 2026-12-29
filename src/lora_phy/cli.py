@@ -9,10 +9,10 @@ from pathlib import Path
 
 import numpy as np
 
-from lora_phy.channel import awgn
+from lora_phy.channel import apply_cfo, awgn
 from lora_phy.chirp import PhyParams, demodulate, symbol
 from lora_phy.frame import build_frame, demodulate_stream
-from lora_phy.measure import coding_sweep, sweep_ser
+from lora_phy.measure import cfo_sweep, coding_sweep, multipath_sweep, sfo_sweep, sweep_ser
 from lora_phy.sync import SyncError
 
 SER_FIELDS = ["sf", "snr_db", "symbols", "errors", "ser"]
@@ -47,6 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--snr", type=float, default=-10.0)
     sync.add_argument("--symbols", type=int, default=8)
     sync.add_argument("--pad", type=int, default=-1, help="leading silence in samples; -1 = random")
+    sync.add_argument("--cfo", type=float, default=0.0, help="carrier frequency offset in FFT bins")
+    sync.add_argument(
+        "--compensate", action="store_true", help="estimate and remove the frequency offset"
+    )
     sync.add_argument("--seed", type=int, default=1)
     sync.add_argument("--json", action="store_true")
 
@@ -70,6 +74,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--chirp-sf", type=int, default=None, help="also draw a chirp time-frequency figure"
     )
     plot.add_argument("--out-dir", type=Path, default=Path("docs/assets"))
+    impair = sub.add_parser(
+        "impair", help="frame error rate under carrier offset, clock drift or multipath"
+    )
+    impair.add_argument("--kind", choices=["cfo", "sfo", "multipath"], default="cfo")
+    impair.add_argument("--sf", type=int, default=7)
+    impair.add_argument("--snr", type=float, default=-8.0)
+    impair.add_argument(
+        "--values",
+        nargs="+",
+        type=float,
+        default=None,
+        help="bins (cfo), ppm (sfo) or delay in chips (multipath)",
+    )
+    impair.add_argument("--gain", type=float, default=0.5, help="echo gain for multipath")
+    impair.add_argument("--frames", type=int, default=20)
+    impair.add_argument("--symbols", type=int, default=8)
+    impair.add_argument("--seed", type=int, default=1)
+    impair.add_argument("--out", type=Path, default=Path("output/impair.csv"))
+    impair.add_argument("--summary", type=Path, default=Path("output/impair.json"))
 
     sweep = sub.add_parser("sweep", help="symbol error rate versus SNR")
     sweep.add_argument("--sf", nargs="+", type=int, default=[7, 9, 12])
@@ -164,6 +187,71 @@ def _cmd_plot(args: argparse.Namespace) -> int:
     return 0
 
 
+IMPAIRMENT_FIELDS = [
+    "kind",
+    "sf",
+    "snr_db",
+    "value",
+    "frames",
+    "symbols",
+    "errors_uncompensated",
+    "errors_compensated",
+    "ser_uncompensated",
+    "ser_compensated",
+]
+
+
+def _cmd_impair(args: argparse.Namespace) -> int:
+    if args.kind == "cfo":
+        rows = cfo_sweep(
+            args.sf,
+            args.snr,
+            args.values or (0.0, 0.1, 0.25, 0.5, 1.0, 2.0, 8.0, 32.0),
+            frames=args.frames,
+            symbols_per_frame=args.symbols,
+            seed=args.seed,
+        )
+        unit = "bins"
+    elif args.kind == "sfo":
+        rows = sfo_sweep(
+            args.sf,
+            args.snr,
+            args.values or (0.0, 20.0, 50.0, 100.0, 200.0),
+            frames=args.frames,
+            symbols_per_frame=args.symbols,
+            seed=args.seed,
+        )
+        unit = "ppm"
+    else:
+        rows = multipath_sweep(
+            args.sf,
+            args.snr,
+            args.values or (0, 1, 2, 4, 8, 16, 32, 64),
+            gain=args.gain,
+            frames=args.frames,
+            symbols_per_frame=args.symbols,
+            seed=args.seed,
+        )
+        unit = "chips"
+    output_csv = Path(args.out)
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    with output_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=IMPAIRMENT_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    output = Path(args.summary)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    for row in rows:
+        print(
+            f"SF{row['sf']} {row['kind']:>9} {row['value']:+8.3f} {unit:<5} "
+            f"SNR {row['snr_db']:+5.1f} dB  SER raw {row['ser_uncompensated']:.3f}  "
+            f"compensated {row['ser_compensated']:.3f}"
+        )
+    print(f"saved {args.out} and {args.summary}")
+    return 0
+
+
 def _cmd_sweep(args: argparse.Namespace) -> int:
     rows = sweep_ser(args.sf, args.snrs, symbols=args.symbols, seed=args.seed)
     write_csv(rows, args.out)
@@ -185,9 +273,11 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     pad = args.pad if args.pad >= 0 else int(rng.integers(0, 4 * n))
     symbols = rng.integers(0, n, size=args.symbols)
     stream = np.concatenate([np.zeros(pad), build_frame(symbols, args.sf), np.zeros(2 * n)])
-    noisy = awgn(stream, args.snr, rng)
+    noisy = awgn(apply_cfo(stream, args.sf, args.cfo), args.snr, rng)
     try:
-        sync, decoded = demodulate_stream(noisy, args.sf, args.symbols)
+        sync, decoded, estimate = demodulate_stream(
+            noisy, args.sf, args.symbols, compensate_cfo=args.compensate
+        )
     except SyncError as error:
         print(f"sync failed: {error}")
         return 1
@@ -195,19 +285,27 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     payload = {
         "sf": args.sf,
         "snr_db": args.snr,
+        "cfo_bins": args.cfo,
+        "compensated": args.compensate,
         "symbols": args.symbols,
         "true_frame_start": pad,
         "frame_start": sync.frame_start,
         "ratio": round(sync.ratio, 2),
         "symbol_errors": errors,
     }
+    if estimate is not None:
+        payload["cfo_estimate"] = estimate.as_dict()
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         status = "ok" if sync.frame_start == pad and errors == 0 else "mismatch"
+        cfo_note = ""
+        if estimate is not None:
+            cfo_note = f"  cfo est {estimate.offset_bins:+.3f} bins"
         print(
-            f"SF{args.sf}  SNR {args.snr:+.1f} dB  frame {sync.frame_start} (true {pad})  "
-            f"run/noise {sync.ratio:.1f}x  symbol errors {errors}/{args.symbols}  {status}"
+            f"SF{args.sf}  SNR {args.snr:+.1f} dB  CFO {args.cfo:+.2f} bins  "
+            f"frame {sync.frame_start} (true {pad})  run/noise {sync.ratio:.1f}x  "
+            f"symbol errors {errors}/{args.symbols}{cfo_note}  {status}"
         )
     return 0
 
@@ -222,6 +320,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_coding(args)
     if args.command == "plot":
         return _cmd_plot(args)
+    if args.command == "impair":
+        return _cmd_impair(args)
     if args.command == "sweep":
         return _cmd_sweep(args)
     raise ValueError(f"unknown command: {args.command}")

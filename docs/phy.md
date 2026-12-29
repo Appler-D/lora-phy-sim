@@ -178,18 +178,28 @@ symbol[i][j] = codeword[(i - j - 1) mod SF][i]
 - CR 4/8 在 AWGN 下比 CR 4/7 略差：多出的校验位用于检测双错而不是纠正，而更长的块意味着更多符号出错的机会。它的价值在突发干扰场景，本仓库还没有建模。
 - 第 3 节里 SER 门限与手册 SNR_min 差 3–4 dB，这里的交织 + Hamming 解释了其中约 2 dB；其余差额来自未建模的首块低速率模式、白化和手册的 PER 判据不同。
 
-## 7. 还没有建模的部分
+## 7. 非理想信道：频偏、采样钟偏差、多径
+
+`channel.py` 提供三种失真，`measure.cfo_sweep / sfo_sweep / multipath_sweep` 用整帧（含同步与解调）测量它们的影响，`lora-phy impair` 输出结果。下面都是 SF7、SNR -8 dB、每个点 20 帧 × 8 个符号的结果（seed 1）。
+
+### 7.1 载波频偏
+
+频偏 `f` 以 FFT bin 为单位（1 bin = `BW/N` Hz），实现为乘以 `exp(j2π f n/N)`。它把解调后每个单音的 bin 平移 `f`，分整数和小数两部分看：
+
+- **整数部分被同步器吸收。** 5.2 的检测把前导码 bin 解释成帧起点对 N 的余数，而周期 chirp 上的整数 bin 频偏和定时偏差不可区分：前导码 bin 平移 `m`，检测器就把帧起点提前 `m` 个采样，解调窗口也跟着提前 `m`，两者对 bin 的影响正好抵消，数据符号值不变。代价是每个窗口有 `m/N` 的采样属于前一个符号：`m = 32`（25%）时 SER 升到 0.069，`m ≤ 8` 时没有可观测的错误。真实接收机用同步字和 SFD 的 down-chirp 区分频偏与定时，本仓库没有实现这一步。
+- **小数部分让单音跨在两个 bin 之间。** `f = 0.25` 时 SER 0.013，`f = 0.5`（最坏情况，能量平分）时 0.506。`estimate_cfo()` 用前导码各窗口 FFT 在前导码 bin 上的相位差估计小数部分：单音每经过一个窗口相位前进 `2π(b + f)`，模 `2π` 后只剩 `f`，所以有 FFT 增益、对噪声不敏感。补偿时把流乘以 `exp(-j2π f n/N)`；`f = ±0.5` 的符号歧义用同步字判别，两种候选各试一次，同步字能正确解出的那个是对的。补偿后半 bin 的 SER 从 0.506 降到 0.156，残余来自 `±0.5` 这一点本身的退化。
+
+### 7.2 采样钟偏差
+
+接收端采样率偏离标称值 `ppm`，实现为按 `(1 + ppm·10⁻⁶)` 重采样（线性插值）。每符号累积 `ppm·10⁻⁶·N` 个采样，帧越长、SF 越高偏差越大：20 帧内 20 ppm 没有错误，50 ppm 0.006，100 ppm 0.044，200 ppm 0.450。本仓库没有实现重定时补偿。
+
+### 7.3 多径
+
+`apply_two_path()` 加一个相对增益 `g`、延迟 `d` 个采样的回波。在周期 chirp 上，延迟 `d` 个 chip 的回波就是一个**值差 `d` 的幽灵符号**，而不是把同一个 bin 模糊掉：直射径更强时它仍然赢，所以 LoRa 对多径天然稳健。增益 0.5 时只有 `d = 8` 出现 0.050 的 SER（相邻 bin 的谱泄漏），其余延迟不超过 0.006。
+
+## 8. 还没有建模的部分
 
 - 数据白化
-- 载波频偏（CFO）、采样钟偏差（SFO）、相位噪声
-- 多径、阴影、衰落（只有 AWGN）
+- 相位噪声、衰落信道；SFO 与多径的补偿
 - 同频干扰与碰撞捕获
-- 同步字的 Semtech 精确映射与解码；首块（帧头）的低速率编码块尚未接入组帧
-
-
-## 参考资料
-
-- Semtech, AN1200.22 *LoRa Modulation Basics*.
-- Semtech, SX1276/77/78/79 Datasheet, Rev. 7（2020-05），第 20–21 页灵敏度与 SNR_min 表。
-- J. Tapparel, O. Afisiadis, P. Mayoraz, A. Balatsoukas-Stimming, "An Open-Source LoRa Physical Layer Prototype on GNU Radio," *SPINCOM*, 2017. 开源实现 gr-lora_sdr 的交织、Gray、Hamming 规则被 `coding.py` 逐位对照。
-- M. S. Elshabrawy, J.-P. Robert, "Closed-Form Approximation of LoRa Modulation BER Performance," *IEEE Communications Letters*, 2018.
+- 同步字的 Semtech 精确映射与解码；首块（帧头）的低速率编码块尚未接入组帧；用同步字 / SFD 区分整数频偏与定时

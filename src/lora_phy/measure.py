@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from typing import Any
 
 import numpy as np
 
-from lora_phy.channel import awgn
+from lora_phy.channel import apply_cfo, apply_sfo, apply_two_path, awgn
 from lora_phy.chirp import demodulate_batch, upchirp
 from lora_phy.coding import decode_block, encode_block
+from lora_phy.frame import build_frame, demodulate_stream
+from lora_phy.sync import SyncError
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,4 +143,138 @@ def coding_sweep(
     for cr in cr_values:
         for snr_db in snrs_db:
             rows.append(measure_coding(sf, cr, snr_db, blocks=blocks, seed=seed).as_dict())
+    return rows
+
+
+@dataclass(frozen=True, slots=True)
+class ImpairmentResult:
+    kind: str
+    sf: int
+    snr_db: float
+    value: float
+    frames: int
+    symbols: int
+    errors_uncompensated: int
+    errors_compensated: int
+
+    @property
+    def ser_uncompensated(self) -> float:
+        return self.errors_uncompensated / self.symbols if self.symbols else 0.0
+
+    @property
+    def ser_compensated(self) -> float:
+        return self.errors_compensated / self.symbols if self.symbols else 0.0
+
+    def as_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["ser_uncompensated"] = round(self.ser_uncompensated, 6)
+        data["ser_compensated"] = round(self.ser_compensated, 6)
+        return data
+
+
+def _impair_frames(
+    sf: int,
+    snr_db: float,
+    *,
+    frames: int,
+    symbols_per_frame: int,
+    seed: int,
+    impair: Callable[[np.ndarray], np.ndarray],
+) -> tuple[int, int, int]:
+    """Send whole frames through an impairment; return (symbols, raw errors, compensated errors)."""
+    rng = np.random.default_rng(seed)
+    n = 2**sf
+    symbols = raw_errors = compensated_errors = 0
+    for _ in range(frames):
+        payload = rng.integers(0, n, size=symbols_per_frame)
+        stream = np.concatenate([np.zeros(2 * n), build_frame(payload, sf), np.zeros(2 * n)])
+        noisy = awgn(impair(stream), snr_db, rng)
+        symbols += symbols_per_frame
+        try:
+            _, decoded, _ = demodulate_stream(noisy, sf, symbols_per_frame)
+        except SyncError:
+            raw_errors += symbols_per_frame
+            compensated_errors += symbols_per_frame
+            continue
+        raw_errors += int(np.count_nonzero(decoded != payload))
+        _, decoded, _ = demodulate_stream(noisy, sf, symbols_per_frame, compensate_cfo=True)
+        compensated_errors += int(np.count_nonzero(decoded != payload))
+    return symbols, raw_errors, compensated_errors
+
+
+def cfo_sweep(
+    sf: int = 7,
+    snr_db: float = -8.0,
+    offsets_bins: Iterable[float] = (0.0, 0.1, 0.25, 0.5, 1.0, 2.0, 8.0, 32.0),
+    *,
+    frames: int = 20,
+    symbols_per_frame: int = 8,
+    seed: int = 1,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for offset in offsets_bins:
+        symbols, raw, comp = _impair_frames(
+            sf,
+            snr_db,
+            frames=frames,
+            symbols_per_frame=symbols_per_frame,
+            seed=seed,
+            impair=lambda stream, offset=offset: apply_cfo(stream, sf, offset),
+        )
+        rows.append(
+            ImpairmentResult("cfo", sf, snr_db, float(offset), frames, symbols, raw, comp).as_dict()
+        )
+    return rows
+
+
+def sfo_sweep(
+    sf: int = 7,
+    snr_db: float = -8.0,
+    ppms: Iterable[float] = (0.0, 20.0, 50.0, 100.0, 200.0),
+    *,
+    frames: int = 20,
+    symbols_per_frame: int = 8,
+    seed: int = 1,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for ppm in ppms:
+        symbols, raw, _ = _impair_frames(
+            sf,
+            snr_db,
+            frames=frames,
+            symbols_per_frame=symbols_per_frame,
+            seed=seed,
+            impair=lambda stream, ppm=ppm: apply_sfo(stream, ppm),
+        )
+        rows.append(
+            ImpairmentResult("sfo", sf, snr_db, float(ppm), frames, symbols, raw, raw).as_dict()
+        )
+    return rows
+
+
+def multipath_sweep(
+    sf: int = 7,
+    snr_db: float = -8.0,
+    delays_chips: Iterable[int] = (0, 1, 2, 4, 8, 16, 32, 64),
+    *,
+    gain: float = 0.5,
+    frames: int = 20,
+    symbols_per_frame: int = 8,
+    seed: int = 1,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for delay in delays_chips:
+        symbols, raw, _ = _impair_frames(
+            sf,
+            snr_db,
+            frames=frames,
+            symbols_per_frame=symbols_per_frame,
+            seed=seed,
+            impair=lambda stream, delay=delay: apply_two_path(stream, delay, gain),
+        )
+        rows.append(
+            ImpairmentResult(
+                "multipath", sf, snr_db, float(delay), frames, symbols, raw, raw
+            ).as_dict()
+        )
     return rows
