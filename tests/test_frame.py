@@ -34,8 +34,9 @@ def test_demodulate_stream_noiseless(sf: int) -> None:
     frame = build_frame(symbols, sf)
     for pad in (0, 1, n // 3, 3 * n + 11):
         stream = np.concatenate([np.zeros(pad), frame, np.zeros(2 * n)])
-        sync, decoded = demodulate_stream(stream, sf, 10)
+        sync, decoded, cfo = demodulate_stream(stream, sf, 10)
         assert sync.frame_start == pad
+        assert cfo is None
         assert np.array_equal(decoded, symbols)
 
 
@@ -45,7 +46,7 @@ def test_demodulate_stream_in_awgn(sf: int, snr_db: float) -> None:
     symbols = np.random.default_rng(5).integers(0, n, size=8)
     stream = np.concatenate([np.zeros(2 * n), build_frame(symbols, sf), np.zeros(2 * n)])
     noisy = awgn(stream, snr_db, np.random.default_rng(6))
-    sync, decoded = demodulate_stream(noisy, sf, 8)
+    sync, decoded, _ = demodulate_stream(noisy, sf, 8)
     assert sync.frame_start == 2 * n
     assert np.array_equal(decoded, symbols)
 
