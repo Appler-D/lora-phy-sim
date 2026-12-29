@@ -119,17 +119,69 @@ y[s] = c[(s - F) mod N] · conj(c[s mod N])
 
 SF7 对应 SNR ≳ -16 dB，实测 −10 dB 时运行段均值是噪声底的 12.6 倍，−15 dB 时约 4 倍，刚过门限；SF12 在 −18 dB 仍有 48 倍。前导码检测比单个符号的解调门限更依赖 SNR，因为这里只用了 8 个前导码符号做能量判决，没有编码增益。
 
-## 6. 还没有建模的部分
+## 6. 编码链：Hamming 校验、对角交织、Gray 映射
 
-- Gray 编码、对角交织、Hamming 码（CR 4/5 … 4/8）和数据白化
+`coding.py` 按 LoRa 的顺序把数据比特变成符号值，位序与开源参考实现 gr-lora_sdr 一致（比特列表高位在前）。比特级的精确定义 Semtech 没有公开，这里采用 gr-lora_sdr 逆向出来的规则，并用它的编码器输出做了逐位对照。
+
+### 6.1 半字节与 Hamming 校验
+
+数据按 4 bit 一个半字节 `n0 n1 n2 n3`（`n0` 最低位）分组，每个半字节编成 `4 + CR` 位的码字（CR = 1…4 对应 LoRa 的 4/5…4/8）：
+
+```
+p0 = n0 ^ n1 ^ n2      p1 = n1 ^ n2 ^ n3
+p2 = n0 ^ n1 ^ n3      p3 = n0 ^ n2 ^ n3
+码字 = [n0, n1, n2, n3, p0, p1, (p2), (p3)]
+```
+
+CR=4 保留全部 4 位校验（扩展 Hamming(8,4)），CR=3 丢掉 p3（Hamming(7,4)），CR=2 再丢掉 p2（只有两位校验），CR=1 不用 Hamming，只加一位总奇偶 `n0^n1^n2^n3`。`cr=0` 是本仓库为了对比加的"无编码"基线，LoRa 没有这个档。
+
+硬判决译码按校验子查表：对给定 CR 先算出翻转每个位置产生的校验子，译码时校验子为零则无错，在表里则纠正对应位，不在表里则判为不可纠正。由此单比特错误的可纠位置数为 CR4 8/8、CR3 7/7、CR2 3/6；CR4 还能检测出双比特错误（检出不纠正），CR1 只能检出奇数个错误。
+
+### 6.2 对角交织
+
+`interleave()` 一次处理 `SF` 个码字（首块或低速率模式为 `SF-2` 个），输出 `4 + CR` 个符号。符号 `i` 的第 `j` 位取自
+
+```
+symbol[i][j] = codeword[(i - j - 1) mod SF][i]
+```
+
+也就是每个符号从每个码字各取一位，沿对角线错开。这样一个符号出错时，SF 个码字各错一位，Hamming 全部能纠——这是编码增益的主要来源。低速率模式（首块 / LDRO）在每个符号的数据位后追加一位总奇偶，其余低位补零。
+
+### 6.3 Gray 映射
+
+交织后的 `SF` 位索引经逆 Gray 映射得到符号值：`symbol = g` 满足 `g ^ (g >> 1) = index`；接收端 `index = symbol ^ (symbol >> 1)`。相邻符号值只差一位，解调时偶尔出现的"差一个 bin"错误只会翻一个比特。
+
+### 6.4 实测编码增益
+
+`python -m lora_phy coding --sf 7 --cr 0 1 2 3 4 --snrs -12 -10 -8 --blocks 100`（seed 1，每点 100 个块，一块 = 7 个半字节 = 28 个数据比特）：
+
+| 编码 | 每块符号数 | BLER @ -12 dB | BLER @ -10 dB | BLER @ -8 dB |
+| --- | --- | --- | --- | --- |
+| 无编码（对照） | 4 | 0.610 | 0.190 | 0.010 |
+| CR 4/5（奇偶） | 5 | 0.640 | 0.170 | 0.000 |
+| CR 4/6 | 6 | 0.590 | 0.120 | 0.000 |
+| CR 4/7（Hamming 7/4） | 7 | 0.350 | **0.010** | 0.000 |
+| CR 4/8（Hamming 8/4） | 8 | 0.400 | 0.030 | 0.000 |
+
+读法：
+
+- 以 BLER = 0.01 为准，CR 4/7 把门限从无编码的约 -8 dB 推到约 -10 dB，**编码增益约 2 dB**；每块数据相同，代价是 7 个符号而不是 4 个（速率 4/7 对 1）。
+- CR 4/5 只能检错不能纠错，BLER 与无编码几乎相同，`failed` 计数只说明它知道错了。
+- CR 4/8 在 AWGN 下比 CR 4/7 略差：多出的校验位用于检测双错而不是纠正，而更长的块意味着更多符号出错的机会。它的价值在突发干扰场景，本仓库还没有建模。
+- 第 3 节里 SER 门限与手册 SNR_min 差 3–4 dB，这里的交织 + Hamming 解释了其中约 2 dB；其余差额来自未建模的首块低速率模式、白化和手册的 PER 判据不同。
+
+## 7. 还没有建模的部分
+
+- 数据白化
 - 载波频偏（CFO）、采样钟偏差（SFO）、相位噪声
 - 多径、阴影、衰落（只有 AWGN）
 - 同频干扰与碰撞捕获
-- 同步字的 Semtech 精确映射与解码
+- 同步字的 Semtech 精确映射与解码；首块（帧头）的低速率编码块尚未接入组帧
+
 
 ## 参考资料
 
 - Semtech, AN1200.22 *LoRa Modulation Basics*.
 - Semtech, SX1276/77/78/79 Datasheet, Rev. 7（2020-05），第 20–21 页灵敏度与 SNR_min 表。
+- J. Tapparel, O. Afisiadis, P. Mayoraz, A. Balatsoukas-Stimming, "An Open-Source LoRa Physical Layer Prototype on GNU Radio," *SPINCOM*, 2017. 开源实现 gr-lora_sdr 的交织、Gray、Hamming 规则被 `coding.py` 逐位对照。
 - M. S. Elshabrawy, J.-P. Robert, "Closed-Form Approximation of LoRa Modulation BER Performance," *IEEE Communications Letters*, 2018.
-- J. Tapparel, O. Afisiadis, P. Mayoraz, A. Balatsoukas-Stimming, "An Open-Source LoRa Physical Layer Prototype on GNU Radio," *SPINCOM*, 2017.
