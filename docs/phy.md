@@ -37,6 +37,10 @@ y[n] = exp( j·π·[(n+k)(n+k-N) - n(n-N)] / N )
 
 `n ≥ N - k` 时 `n + k` 回绕一个周期，展开后得到 `exp(j·(2πkn/N + φ'))`，其中 `φ'` 与前一段的常数相位 `πk²/N - πk` 相差 `2π(N - k)`，即模 `2π` 相同。两段在回绕点**没有相位跳变**，整个符号的 dechirp 结果是一个频率为 `k/N` 的单音。
 
+一个 SF7 符号的时频图与解调谱见下图（`lora-phy plot --chirp-sf 7` 生成）：
+
+![Chirp time-frequency view and dechirped spectrum](assets/chirp_sf7.png)
+
 因此对 `y` 做 `N` 点 FFT，幅度谱的峰值落在第 `k` 个 bin：
 
 ```
@@ -68,6 +72,8 @@ SNR_fft[dB] = SNR[dB] + 10·log10(N) = SNR[dB] + 3·SF
 | 7 | 约 -15 dB | 约 -9 dB |
 | 9 | 约 -19 dB | 约 -14 dB |
 | 12 | 约 -27 dB | 约 -23 dB |
+
+![SER versus SNR](assets/ser_vs_snr.png)
 
 每升一个 SF 门限低 2.5–3 dB：处理增益给 3 dB，竞争 bin 数翻倍吃掉约 0.5 dB。SX1276 手册给出的 SNR_min 是 -17.5 dB（SF7）到 -30 dB（SF12），比这里的 SER ≈ 0.5 门限好 3–4 dB，因为手册数字包含 Gray 编码、交织和 Hamming 前向纠错带来的增益，这些本仓库还没有实现。所以当前模型的门限偏保守，台阶形状和手册一致。
 
@@ -162,6 +168,8 @@ symbol[i][j] = codeword[(i - j - 1) mod SF][i]
 | CR 4/6 | 6 | 0.590 | 0.120 | 0.000 |
 | CR 4/7（Hamming 7/4） | 7 | 0.350 | **0.010** | 0.000 |
 | CR 4/8（Hamming 8/4） | 8 | 0.400 | 0.030 | 0.000 |
+
+![Block error rate versus SNR](assets/bler_vs_snr.png)
 
 读法：
 
