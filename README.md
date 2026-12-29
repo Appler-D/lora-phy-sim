@@ -4,7 +4,7 @@ LoRa 物理层基带仿真：chirp 调制、AWGN 信道、dechirp + FFT 解调�
 
 > 这是毕业设计"LoRa 低功耗传感网络"的物理层部分，与网络层仿真 [lora-sensor-node](https://github.com/Appler-D/lora-sensor-node) 配套：那边回答"丢包、重传、功耗之间怎么取舍"，这边回答"一个符号在噪声里到底能不能解出来、门限在哪、每个 SF 差多少"。
 >
-> 现在的状态：chirp 合成、AWGN、解调、SER 扫描可运行，有单元测试和 CI；前导码同步、Gray 编码/交织/Hamming 纠错、频偏、多径、绘图、实测都还没做。
+> 现在的状态：chirp 合成、AWGN、解调、SER 扫描、整帧同步与解码（`lora-phy sync`）可运行，有单元测试和 CI；Gray 编码/交织/Hamming 纠错、频偏、多径、绘图、实测都还没做。
 
 ## 它回答什么问题
 
@@ -20,6 +20,9 @@ py -3.12 -m venv .venv
 
 # 一个随机符号过 AWGN 再解出来
 .venv\Scripts\python -m lora_phy demod --sf 7 --snr -10
+
+# 组一帧（前导码 + 同步字 + SFD + 8 个随机符号），埋进噪声和随机长度的静默里，找帧起点并解码
+.venv\Scripts\python -m lora_phy sync --sf 7 --snr -10
 
 # SER 随 SNR 扫描：SF7 / 9 / 12，每个点 200 个符号
 .venv\Scripts\python -m lora_phy sweep --sf 7 9 12 --symbols 200 --out output/ser.csv --summary output/ser.json
@@ -52,6 +55,8 @@ AWGN 信道，seed 1，每个点 300 个随机符号的 SER：
 
 每个符号是 `2^SF` 个 chip 的 chirp，符号值 `k` 就是基础 up-chirp 在时间上循环移动 `k` 个 chip。接收端乘以基础 chirp 的共轭把符号变成一个单音，再做 `2^SF` 点 FFT，峰值所在的 bin 就是符号值。AWGN 的噪声方差由 SNR 决定，解调门限约为 `10 dB - 3·SF`。
 
+整帧同步先用"同一个 bin 连续出现"认出前导码，再由该 bin 反推帧起点对 `2^SF` 的余数，沿对齐网格找到帧的绝对位置，之后逐符号解调。
+
 推导、下标约定、和 SX1276 手册 SNR_min 的对照、以及未建模的部分见 [docs/phy.md](docs/phy.md)。
 
 ## 和 lora-sensor-node 的关系
@@ -72,7 +77,9 @@ AWGN 信道，seed 1，每个点 300 个随机符号的 SER：
 | `src/lora_phy/chirp.py` | chirp 合成、dechirp + FFT 解调、符号参数 |
 | `src/lora_phy/channel.py` | AWGN |
 | `src/lora_phy/measure.py` | 符号错误率测量与扫描 |
-| `src/lora_phy/cli.py` | `lora-phy demod` / `lora-phy sweep` |
+| `src/lora_phy/sync.py` | 前导码 bin 投票、对齐网格、帧起点检测 |
+| `src/lora_phy/frame.py` | 组帧（前导码 / 同步字 / SFD / 数据）与整帧解码 |
+| `src/lora_phy/cli.py` | `lora-phy demod` / `sync` / `sweep` |
 | `docs/phy.md` | 推导、约定、参考资料 |
 | `tests/` | 单元测试 |
 | `PROGRESS.md` | 进度与下一步 |

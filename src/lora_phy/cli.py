@@ -1,4 +1,4 @@
-"""Command line for LoRa PHY checks: demodulate one symbol, sweep symbol error rate."""
+"""Command line for LoRa PHY checks: demodulate a symbol, synchronise a frame, sweep SER."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ import numpy as np
 
 from lora_phy.channel import awgn
 from lora_phy.chirp import PhyParams, demodulate, symbol
+from lora_phy.frame import build_frame, demodulate_stream
 from lora_phy.measure import sweep_ser
+from lora_phy.sync import SyncError
 
 SER_FIELDS = ["sf", "snr_db", "symbols", "errors", "ser"]
 
@@ -25,6 +27,14 @@ def build_parser() -> argparse.ArgumentParser:
     demod.add_argument("--snr", type=float, default=0.0)
     demod.add_argument("--seed", type=int, default=0)
     demod.add_argument("--json", action="store_true")
+
+    sync = sub.add_parser("sync", help="hide a random frame in noise, synchronise and decode it")
+    sync.add_argument("--sf", type=int, default=7)
+    sync.add_argument("--snr", type=float, default=-10.0)
+    sync.add_argument("--symbols", type=int, default=8)
+    sync.add_argument("--pad", type=int, default=-1, help="leading silence in samples; -1 = random")
+    sync.add_argument("--seed", type=int, default=1)
+    sync.add_argument("--json", action="store_true")
 
     sweep = sub.add_parser("sweep", help="symbol error rate versus SNR")
     sweep.add_argument("--sf", nargs="+", type=int, default=[7, 9, 12])
@@ -89,10 +99,45 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sync(args: argparse.Namespace) -> int:
+    rng = np.random.default_rng(args.seed)
+    n = 2**args.sf
+    pad = args.pad if args.pad >= 0 else int(rng.integers(0, 4 * n))
+    symbols = rng.integers(0, n, size=args.symbols)
+    stream = np.concatenate([np.zeros(pad), build_frame(symbols, args.sf), np.zeros(2 * n)])
+    noisy = awgn(stream, args.snr, rng)
+    try:
+        sync, decoded = demodulate_stream(noisy, args.sf, args.symbols)
+    except SyncError as error:
+        print(f"sync failed: {error}")
+        return 1
+    errors = int(np.count_nonzero(decoded != symbols))
+    payload = {
+        "sf": args.sf,
+        "snr_db": args.snr,
+        "symbols": args.symbols,
+        "true_frame_start": pad,
+        "frame_start": sync.frame_start,
+        "ratio": round(sync.ratio, 2),
+        "symbol_errors": errors,
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        status = "ok" if sync.frame_start == pad and errors == 0 else "mismatch"
+        print(
+            f"SF{args.sf}  SNR {args.snr:+.1f} dB  frame {sync.frame_start} (true {pad})  "
+            f"run/noise {sync.ratio:.1f}x  symbol errors {errors}/{args.symbols}  {status}"
+        )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "demod":
         return _cmd_demod(args)
+    if args.command == "sync":
+        return _cmd_sync(args)
     if args.command == "sweep":
         return _cmd_sweep(args)
     raise ValueError(f"unknown command: {args.command}")
