@@ -41,3 +41,17 @@ def test_sweep_writes_csv_and_summary(tmp_path: Path, capsys) -> None:
     assert rows[1]["errors"] == 0
     assert rows[0]["errors"] > rows[1]["errors"]
     assert "saved" in capsys.readouterr().out
+
+
+def test_sync_json_roundtrip(capsys) -> None:
+    assert (
+        main(["sync", "--sf", "7", "--snr", "-10", "--symbols", "8", "--pad", "300", "--json"]) == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["frame_start"] == payload["true_frame_start"] == 300
+    assert payload["symbol_errors"] == 0
+
+
+def test_sync_reports_failure_at_very_low_snr(capsys) -> None:
+    assert main(["sync", "--sf", "7", "--snr", "-30", "--pad", "0"]) == 1
+    assert "sync failed" in capsys.readouterr().out
